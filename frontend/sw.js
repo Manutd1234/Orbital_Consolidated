@@ -1,6 +1,6 @@
 // StudyBuddy service worker (PRD Feature 7).
 // Cache-first for static assets, network-first for the Obital API.
-const CACHE = 'studybuddy-v1';
+const CACHE = 'studybuddy-v2';
 const STATIC = [
   './',
   './index.html',
@@ -35,14 +35,13 @@ self.addEventListener('fetch', (e) => {
     e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
     return;
   }
-  // Static: cache-first, fall back to network and populate cache.
+  // Static: network-first (always serve latest when online), fall back to cache
+  // when offline. Avoids stale assets during active development.
   e.respondWith(
-    caches.match(e.request).then((hit) =>
-      hit || fetch(e.request).then((res) => {
-        const copy = res.clone();
-        if (e.request.method === 'GET' && res.ok) caches.open(CACHE).then((c) => c.put(e.request, copy));
-        return res;
-      }).catch(() => caches.match('./index.html'))
-    )
+    fetch(e.request).then((res) => {
+      const copy = res.clone();
+      if (e.request.method === 'GET' && res.ok) caches.open(CACHE).then((c) => c.put(e.request, copy));
+      return res;
+    }).catch(() => caches.match(e.request).then((hit) => hit || caches.match('./index.html')))
   );
 });
