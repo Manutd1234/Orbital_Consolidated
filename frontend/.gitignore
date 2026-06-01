@@ -1,0 +1,10 @@
+# test harness & artifacts
+.test/node_modules/
+.test/*.png
+.test/package-lock.json
+
+# os / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/

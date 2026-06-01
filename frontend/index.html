@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#1E3A5F" />
+  <title>StudyBuddy — Gamified Learning</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%9A%80%3C/text%3E%3C/svg%3E" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <!-- Login / Onboarding -->
+  <div id="auth-screen" class="auth-screen">
+    <div class="auth-card">
+      <div class="auth-logo">🚀</div>
+      <h1>StudyBuddy</h1>
+      <p class="auth-tag">Make learning feel as rewarding as gaming.</p>
+      <div class="auth-field">
+        <label for="username">Choose your astronaut name</label>
+        <input id="username" type="text" placeholder="e.g. Alex" maxlength="24" autocomplete="off" />
+      </div>
+      <button id="btn-login" class="btn btn-primary btn-block">Launch 🚀</button>
+      <div id="backend-status" class="backend-status">Checking backend…</div>
+    </div>
+  </div>
+
+  <!-- Main App -->
+  <div id="app" class="app hidden">
+    <!-- Top HUD -->
+    <header class="hud">
+      <div class="hud-left">
+        <span class="hud-logo">🚀 StudyBuddy</span>
+      </div>
+      <div class="hud-stats">
+        <div class="stat pill" title="StudyCoins"><span class="stat-icon">🪙</span><span id="hud-coins">0</span></div>
+        <div class="stat pill" title="Daily streak"><span class="stat-icon" id="streak-flame">🔥</span><span id="hud-streak">0</span></div>
+        <div class="stat pill rank-pill" title="Rank &amp; XP">
+          <span class="stat-icon">⭐</span>
+          <span id="hud-rank">Novice</span>
+          <div class="xp-mini"><div id="hud-xp-fill" class="xp-mini-fill"></div></div>
+        </div>
+        <button class="connection-dot" id="conn-dot" title="Backend connection"></button>
+      </div>
+    </header>
+
+    <!-- View container -->
+    <main id="view" class="view"></main>
+
+    <!-- Bottom / side nav -->
+    <nav class="navbar">
+      <button class="nav-btn active" data-route="home"><span>🗺️</span>Learn</button>
+      <button class="nav-btn" data-route="leaderboard"><span>🏆</span>Ranks</button>
+      <button class="nav-btn" data-route="shop"><span>🛒</span>Shop</button>
+      <button class="nav-btn" data-route="docs"><span>📚</span>Docs</button>
+      <button class="nav-btn" data-route="profile"><span>👤</span>Profile</button>
+    </nav>
+
+    <!-- Floating chatbot button -->
+    <button id="chat-fab" class="chat-fab" title="Ask Holy Tutor">💬</button>
+
+    <!-- Chatbot side panel -->
+    <aside id="chat-panel" class="chat-panel hidden">
+      <div class="chat-header">
+        <div>
+          <strong>Holy Tutor</strong>
+          <div id="chat-context" class="chat-context">Discussing: General</div>
+        </div>
+        <button id="chat-close" class="icon-btn">✕</button>
+      </div>
+      <div id="chat-messages" class="chat-messages"></div>
+      <div class="chat-quick">
+        <button class="quick-reply">Explain this concept</button>
+        <button class="quick-reply">Show me an example</button>
+        <button class="quick-reply">Why was I wrong?</button>
+      </div>
+      <form id="chat-form" class="chat-input-bar">
+        <input id="chat-input" type="text" placeholder="Ask anything…" autocomplete="off" />
+        <button type="submit" class="btn btn-primary">Send</button>
+      </form>
+    </aside>
+  </div>
+
+  <!-- Toast / animation layer -->
+  <div id="fx-layer" class="fx-layer"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

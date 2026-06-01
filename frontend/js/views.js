@@ -1,0 +1,416 @@
+// View renderers for each tab + the quiz/flashcard modal.
+import * as api from './api.js';
+import * as S from './state.js';
+import * as SEED from './seed.js';
+import { CONFIG } from './config.js';
+import { toast, coinFloat, confetti } from './fx.js';
+import { speak } from './tts.js';
+import { openChat, setChatContext } from './chatbot.js';
+
+const el = (id) => document.getElementById(id);
+const view = () => el('view');
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+let MAP = null;        // { subjects, levels }
+let activeSubject = null;
+
+export async function refreshHUD() {
+  const st = S.getState();
+  el('hud-coins').textContent = st.coins;
+  el('hud-streak').textContent = st.current_streak;
+  el('streak-flame').textContent = (st.inventory.freeze || 0) > 0 ? '🧊' : '🔥';
+  const r = S.rankInfo();
+  el('hud-rank').textContent = r.name;
+  el('hud-xp-fill').style.width = r.pct + '%';
+  el('conn-dot').className = 'connection-dot ' + (api.backend.online ? 'online' : 'offline');
+  el('conn-dot').title = api.backend.online ? 'Backend online (Obital @ ' + CONFIG.API_BASE + ')' : 'Backend offline — demo data';
+}
+
+// =================== HOME / LEVEL MAP ===================
+export async function renderHome() {
+  view().innerHTML = `<h2 class="section-title">Your learning path</h2>
+    <p class="section-sub">Complete a level to unlock the next. Earn 🪙 and ⭐ as you climb.</p>
+    <div class="tabs" id="subject-tabs"></div>
+    <div class="level-map" id="level-map"></div>`;
+
+  if (!MAP) MAP = await api.getLessons();
+  if (!activeSubject) activeSubject = MAP.subjects[0]?.id;
+
+  const tabs = el('subject-tabs');
+  tabs.innerHTML = MAP.subjects.map((s) =>
+    `<button class="tab ${s.id === activeSubject ? 'active' : ''}" data-sub="${esc(s.id)}">${s.icon || '📘'} ${esc(s.name)}</button>`
+  ).join('');
+  tabs.querySelectorAll('.tab').forEach((b) => b.onclick = () => { activeSubject = b.dataset.sub; renderHome(); });
+
+  drawMap();
+  refreshHUD();
+}
+
+function drawMap() {
+  const path = MAP.levels[activeSubject] || [];
+  const map = el('level-map');
+  map.innerHTML = '';
+  path.forEach((lvl, i) => {
+    const status = S.levelStatus(lvl.id, i, path);
+    const p = S.getState().progress[lvl.id];
+    const row = document.createElement('div');
+    row.className = 'level-row';
+    const node = document.createElement('button');
+    node.className = `level-node off-${i % 4} ${status}`;
+    if (status === 'locked') {
+      node.innerHTML = `<span class="padlock">🔒</span>`;
+      node.onclick = () => toast('🔒 Complete the previous level first');
+    } else {
+      const stars = p?.stars ? `<div class="stars">${'⭐'.repeat(p.stars)}</div>` : '';
+      node.innerHTML = `${stars}<span class="lvl-num">${lvl.level_number}</span><span class="lvl-type">${esc(lvl.type)}</span>`;
+      node.onclick = () => startLevel(lvl);
+    }
+    row.appendChild(node);
+    map.appendChild(row);
+    if (i < path.length - 1) {
+      const c = document.createElement('div');
+      c.className = 'level-connector';
+      map.appendChild(c);
+    }
+  });
+}
+
+// =================== QUIZ / FLASHCARD MODAL ===================
+async function startLevel(lvl) {
+  setChatContext({ topic: lvl.title, levelId: lvl.id });
+  const content = await api.getLevelContent(lvl);
+  if (content.type === 'flashcard') return runFlashcards(lvl, content.cards);
+  return runQuiz(lvl, content.questions);
+}
+
+function modalShell(title, inner) {
+  const back = document.createElement('div');
+  back.className = 'modal-backdrop';
+  back.innerHTML = `<div class="modal">
+    <div class="modal-head"><strong>${esc(title)}</strong>
+      <div class="lives" id="lives"></div>
+      <button class="icon-btn" id="modal-x">✕</button></div>
+    <div class="progress-bar"><div class="progress-fill" id="pbar"></div></div>
+    <div class="modal-body" id="mbody">${inner}</div>
+  </div>`;
+  document.body.appendChild(back);
+  back.querySelector('#modal-x').onclick = () => back.remove();
+  return back;
+}
+
+function runQuiz(lvl, questions) {
+  let idx = 0, correct = 0, lives = 3;
+  const back = modalShell(`Level ${lvl.level_number}: ${lvl.title}`, '');
+  const body = back.querySelector('#mbody');
+  const livesEl = back.querySelector('#lives');
+  const pbar = back.querySelector('#pbar');
+
+  const renderLives = () => livesEl.innerHTML = '❤️'.repeat(lives) + '🖤'.repeat(3 - lives);
+
+  function show() {
+    pbar.style.width = (idx / questions.length) * 100 + '%';
+    renderLives();
+    const q = questions[idx];
+    if (S.getState().settings.tts) speak(q.body);
+
+    if (q.type === 'open') {
+      body.innerHTML = `<div class="question-body">${esc(q.body)}</div>
+        <button class="btn btn-ghost btn-block" id="reveal">Reveal answer</button>
+        <div id="open-ans"></div>`;
+      body.querySelector('#reveal').onclick = () => {
+        body.querySelector('#open-ans').innerHTML =
+          `<div class="explanation"><strong>Answer:</strong> ${esc(q.answer)}<br>${esc(q.explanation)}</div>`;
+        afterAnswer(true, true);
+      };
+      return;
+    }
+
+    body.innerHTML = `<div class="question-body">${esc(q.body)}</div>
+      <div class="options">${q.options.map((o, i) => `<button class="option" data-i="${i}">${esc(o)}</button>`).join('')}</div>
+      <div class="hint-slot"></div>
+      <div id="post"></div>`;
+
+    let hintUsed = false;
+    if (S.powerupActive('hint') || S.owns('hint')) {
+      const slot = body.querySelector('.hint-slot');
+      const hb = document.createElement('button');
+      hb.className = 'btn btn-ghost'; hb.style.marginTop = '10px'; hb.textContent = '💡 Use Hint (removes a wrong option)';
+      hb.onclick = () => {
+        if (hintUsed || !S.consume('hint')) return;
+        hintUsed = true; hb.remove();
+        const wrongs = [...body.querySelectorAll('.option')].filter((b) => q.options[+b.dataset.i] !== q.answer);
+        if (wrongs[0]) { wrongs[0].disabled = true; wrongs[0].style.opacity = .35; }
+        refreshHUD();
+      };
+      slot.appendChild(hb);
+    }
+
+    body.querySelectorAll('.option').forEach((b) => b.onclick = () => {
+      const chosen = q.options[+b.dataset.i];
+      const ok = chosen === q.answer;
+      body.querySelectorAll('.option').forEach((x) => {
+        x.disabled = true;
+        if (q.options[+x.dataset.i] === q.answer) x.classList.add('correct');
+      });
+      if (!ok) { b.classList.add('wrong'); lives--; renderLives(); }
+      const r = b.getBoundingClientRect();
+      if (ok) coinFloat(r.left + r.width / 2, r.top, '✓');
+      body.querySelector('#post').innerHTML =
+        `<div class="explanation">${ok ? '✅ Correct! ' : '❌ Not quite. '}${esc(q.explanation)}</div>`;
+      afterAnswer(ok);
+    });
+  }
+
+  function afterAnswer(ok, isOpen) {
+    if (ok) correct++;
+    const post = body.querySelector('#post') || body.querySelector('#open-ans');
+    const next = document.createElement('div');
+    next.className = 'modal-actions';
+    const askBtn = `<button class="btn btn-ghost" id="ask">🤖 Ask tutor</button>`;
+    if (lives <= 0) {
+      // Out of lives — route to the (fail) result card, not a dead-end.
+      next.innerHTML = `${askBtn}<button class="btn btn-primary" id="finish">See results →</button>`;
+    } else if (idx < questions.length - 1) {
+      next.innerHTML = `${askBtn}<button class="btn btn-primary" id="next">Next →</button>`;
+    } else {
+      next.innerHTML = `<button class="btn btn-primary" id="finish">Finish ✓</button>`;
+    }
+    post.appendChild(next);
+    next.querySelector('#ask') && (next.querySelector('#ask').onclick = () => openChat(ok ? '' : 'Why was I wrong?'));
+    next.querySelector('#next') && (next.querySelector('#next').onclick = () => { idx++; show(); });
+    next.querySelector('#finish') && (next.querySelector('#finish').onclick = () => finishLevel(back, lvl, correct, questions.length));
+  }
+
+  show();
+}
+
+function runFlashcards(lvl, cards) {
+  let idx = 0, known = 0;
+  const back = modalShell(`Level ${lvl.level_number}: ${lvl.title}`, '');
+  const body = back.querySelector('#mbody');
+  const pbar = back.querySelector('#pbar');
+  back.querySelector('#lives').innerHTML = '🃏';
+
+  function show() {
+    pbar.style.width = (idx / cards.length) * 100 + '%';
+    const c = cards[idx];
+    if (S.getState().settings.tts) speak(c.front);
+    body.innerHTML = `
+      <div class="flashcard" id="fc"><div class="flashcard-inner">
+        <div class="flash-face">${esc(c.front)}</div>
+        <div class="flash-face flash-back">${esc(c.back)}</div>
+      </div></div>
+      <p class="section-sub" style="text-align:center">Tap the card to flip</p>
+      <div class="modal-actions" id="rate" style="display:none">
+        <button class="btn btn-ghost" data-r="again">Again</button>
+        <button class="btn btn-ghost" data-r="hard">Hard</button>
+        <button class="btn btn-primary" data-r="easy">Easy ✓</button>
+      </div>`;
+    const fc = body.querySelector('#fc');
+    fc.onclick = () => {
+      fc.classList.toggle('flipped');
+      if (fc.classList.contains('flipped')) {
+        body.querySelector('#rate').style.display = 'flex';
+        if (S.getState().settings.tts) speak(c.back);
+      }
+    };
+    body.querySelectorAll('#rate button').forEach((b) => b.onclick = () => {
+      if (b.dataset.r === 'easy') known++;
+      idx++;
+      if (idx < cards.length) show();
+      else finishLevel(back, lvl, known, cards.length);
+    });
+  }
+  show();
+}
+
+function finishLevel(back, lvl, correct, total) {
+  const reward = S.completeLevel(lvl.id, { correct, total });
+  const body = back.querySelector('#mbody');
+  back.querySelector('.progress-bar').style.display = 'none';
+  back.querySelector('#lives').innerHTML = '';
+  if (reward.passed) confetti();
+
+  body.innerHTML = `<div class="result-card">
+    <div class="big-stars">${reward.passed ? '⭐'.repeat(reward.stars) + '☆'.repeat(3 - reward.stars) : '😵'}</div>
+    <h2 class="section-title">${reward.passed ? 'Level Complete!' : 'Level Failed'}</h2>
+    <p class="section-sub">Score: ${reward.score}%${reward.passed ? '' : ` — need ${Math.round(CONFIG.PASS_THRESHOLD * 100)}% to pass`}</p>
+    <div class="reward-row">
+      <div class="reward">+${reward.coins}<small>🪙 StudyCoins</small></div>
+      <div class="reward">+${reward.xp}<small>⭐ XP</small></div>
+    </div>
+    ${reward.streakBonus ? `<p style="color:var(--gold);font-weight:700">🔥 7-day streak! +${reward.streakBonus} bonus coins</p>` : ''}
+    <div class="modal-actions" style="justify-content:center">
+      ${reward.passed ? '' : '<button class="btn btn-gold" id="retry2">Retry</button>'}
+      <button class="btn btn-primary" id="close2">${reward.passed ? 'Continue' : 'Back to map'}</button>
+    </div>
+  </div>`;
+  body.querySelector('#retry2') && (body.querySelector('#retry2').onclick = () => { back.remove(); startLevel(lvl); });
+  body.querySelector('#close2').onclick = () => { back.remove(); renderHome(); };
+  refreshHUD();
+}
+
+// =================== LEADERBOARD ===================
+export function renderLeaderboard() {
+  const st = S.getState();
+  const myPoints = st.xp + st.coins;
+  let tab = 'weekly';
+
+  function draw() {
+    const rivals = SEED.SEED_RIVALS.map((r) => ({
+      ...r,
+      points: tab === 'weekly' ? Math.round(r.base * 0.4) : r.base,
+    }));
+    const me = { username: st.username, avatar: S.owns('avatar-rocket') ? '🚀' : '🧑‍🚀', points: tab === 'weekly' ? myPoints : myPoints, me: true };
+    const all = [...rivals, me].sort((a, b) => b.points - a.points);
+    const rows = all.map((u, i) => {
+      const rankClass = i === 0 ? 'top1' : i === 1 ? 'top2' : i === 2 ? 'top3' : '';
+      return `<div class="lb-row ${u.me ? 'me' : ''}">
+        <div class="lb-rank ${rankClass}">${i + 1}</div>
+        <div class="lb-avatar">${u.avatar}</div>
+        <div class="lb-name">${esc(u.username)}${u.me ? ' (You)' : ''}</div>
+        <div class="lb-points">${u.points} pts</div>
+      </div>`;
+    }).join('');
+    el('lb-list').innerHTML = rows;
+  }
+
+  view().innerHTML = `<h2 class="section-title">🏆 Leaderboard</h2>
+    <div class="tabs">
+      <button class="tab active" id="tab-weekly">Weekly</button>
+      <button class="tab" id="tab-all">All-Time</button>
+    </div>
+    <div id="lb-list"></div>`;
+  el('tab-weekly').onclick = () => { tab = 'weekly'; el('tab-weekly').classList.add('active'); el('tab-all').classList.remove('active'); draw(); };
+  el('tab-all').onclick = () => { tab = 'all'; el('tab-all').classList.add('active'); el('tab-weekly').classList.remove('active'); draw(); };
+  draw();
+  refreshHUD();
+}
+
+// =================== SHOP ===================
+export function renderShop() {
+  const st = S.getState();
+  view().innerHTML = `<h2 class="section-title">🛒 StudyBuddy Shop</h2>
+    <p class="section-sub">You have <strong style="color:var(--gold)">${st.coins} 🪙</strong>. Spend them wisely!</p>
+    <div class="grid" id="shop-grid"></div>`;
+  const grid = el('shop-grid');
+  grid.innerHTML = SEED.SEED_SHOP.map((item) => {
+    const owned = S.owns(item.id);
+    const ownedNonConsumable = owned && ['theme', 'avatar'].includes(item.type);
+    return `<div class="card shop-item">
+      <div class="shop-icon">${item.icon}</div>
+      <h3>${esc(item.name)}</h3>
+      <div class="muted">${esc(item.description)}</div>
+      ${ownedNonConsumable ? '<div class="owned-badge">✓ Owned</div>'
+        : owned ? `<div class="owned-badge">Owned ×${st.inventory[item.id]}</div>` : ''}
+      <button class="btn ${ownedNonConsumable ? 'btn-ghost' : 'btn-gold'}" data-id="${item.id}" ${ownedNonConsumable ? 'disabled' : ''}>
+        ${ownedNonConsumable ? 'Equipped' : `<span class="shop-cost">🪙 ${item.cost}</span>`}
+      </button>
+    </div>`;
+  }).join('');
+  grid.querySelectorAll('button[data-id]').forEach((b) => b.onclick = () => {
+    const item = SEED.SEED_SHOP.find((i) => i.id === b.dataset.id);
+    const res = S.buyItem(item);
+    if (!res.ok) return toast('❌ ' + res.reason);
+    if (res.already) return toast('You already own this');
+    toast(`✅ Bought ${item.name}!`);
+    renderShop();
+  });
+  refreshHUD();
+}
+
+// =================== DOCS ===================
+export async function renderDocs() {
+  view().innerHTML = `<h2 class="section-title">📚 Document Explorer</h2>
+    <p class="section-sub">Source notes ingested by the Obital pipeline. The tutor can reference these.</p>
+    <div class="doc-search">
+      <input id="doc-q" placeholder="Search documents…" />
+      <button class="btn btn-primary" id="doc-go">Search</button>
+    </div>
+    <div id="doc-list"><p class="section-sub">Loading…</p></div>`;
+  const list = el('doc-list');
+  const draw = (docs) => {
+    list.innerHTML = docs.length ? docs.map((d) =>
+      `<div class="doc-item"><h4>${esc(d.title)}</h4><div class="muted">${d.chunks} chunks · id ${esc(d.id)}</div></div>`
+    ).join('') : '<p class="section-sub">No documents found.</p>';
+  };
+  draw(await api.getDocs());
+  el('doc-go').onclick = async () => {
+    const q = el('doc-q').value.trim();
+    if (!q) return;
+    list.innerHTML = '<p class="section-sub">Searching…</p>';
+    draw(await api.searchDocs(q));
+  };
+  el('doc-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') el('doc-go').click(); });
+  refreshHUD();
+}
+
+// =================== PROFILE ===================
+export function renderProfile() {
+  const st = S.getState();
+  const r = S.rankInfo();
+  const completed = S.completedCount();
+  const badgeState = { ...st, completedCount: completed };
+
+  // 26-week heatmap (last ~6 months)
+  const cells = [];
+  const today = new Date();
+  for (let i = 26 * 7 - 1; i >= 0; i--) {
+    const d = new Date(today); d.setDate(d.getDate() - i);
+    const key = d.toISOString().slice(0, 10);
+    const n = st.activity[key] || 0;
+    const lvl = n >= 3 ? 'heat-3' : n === 2 ? 'heat-2' : n === 1 ? 'heat-1' : '';
+    cells.push(`<div class="heat-cell ${lvl}" title="${key}: ${n} levels"></div>`);
+  }
+
+  const avatar = S.owns('avatar-rocket') ? '🚀' : '🧑‍🚀';
+  view().innerHTML = `
+    <div class="profile-head">
+      <div class="profile-avatar">${avatar}</div>
+      <div>
+        <h2 class="section-title" style="margin:0">${esc(st.username)}</h2>
+        <p class="section-sub" style="margin:0">${r.name} · ${r.pct}% to next rank</p>
+      </div>
+    </div>
+    <div class="stat-grid">
+      <div class="stat-box"><div class="num">${st.coins}</div><div class="lbl">🪙 Coins</div></div>
+      <div class="stat-box"><div class="num">${st.xp}</div><div class="lbl">⭐ XP</div></div>
+      <div class="stat-box"><div class="num">${st.current_streak}</div><div class="lbl">🔥 Streak</div></div>
+      <div class="stat-box"><div class="num">${completed}</div><div class="lbl">✅ Levels</div></div>
+    </div>
+
+    <h3>Study activity</h3>
+    <div class="heatmap">${cells.join('')}</div>
+
+    <h3>Achievements</h3>
+    <div class="badge-grid">${SEED.BADGES.map((b) => {
+      const unlocked = b.test(badgeState);
+      return `<div class="badge ${unlocked ? '' : 'locked'}"><div class="b-ico">${b.icon}</div><div class="b-name">${esc(b.name)}</div></div>`;
+    }).join('')}</div>
+
+    <h3 style="margin-top:24px">Settings</h3>
+    <div class="toggle-row">
+      <span>🔊 Text-to-Speech</span>
+      <label class="switch"><input type="checkbox" id="set-tts" ${st.settings.tts ? 'checked' : ''}><span class="slider"></span></label>
+    </div>
+    <div class="toggle-row">
+      <span>🔠 Large Text</span>
+      <label class="switch"><input type="checkbox" id="set-large" ${st.settings.largeText ? 'checked' : ''}><span class="slider"></span></label>
+    </div>
+    <div class="toggle-row">
+      <span>⏩ TTS Speed</span>
+      <select id="set-rate" style="background:var(--navy-2);color:var(--text);border-radius:10px;padding:8px;border:1px solid rgba(255,255,255,.12)">
+        ${[0.75, 1, 1.25, 1.5, 2].map((v) => `<option value="${v}" ${st.settings.ttsRate === v ? 'selected' : ''}>${v}×</option>`).join('')}
+      </select>
+    </div>
+    <button class="btn btn-ghost btn-block" id="btn-logout" style="margin-top:14px">Log out</button>
+  `;
+
+  el('set-tts').onchange = (e) => S.setSetting('tts', e.target.checked);
+  el('set-large').onchange = (e) => { S.setSetting('largeText', e.target.checked); document.body.classList.toggle('large-text', e.target.checked); };
+  el('set-rate').onchange = (e) => S.setSetting('ttsRate', parseFloat(e.target.value));
+  el('btn-logout').onclick = () => { S.logout(); location.reload(); };
+  refreshHUD();
+}
+
+export function resetMap() { MAP = null; activeSubject = null; }
