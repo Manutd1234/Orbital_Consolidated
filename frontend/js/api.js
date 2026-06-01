@@ -1,107 +1,95 @@
-// Obital backend integration layer.
-// Endpoints per System Documentation §10.2:
-//   GET  /health
-//   GET  /lessons              GET /lessons/{id}
-//   GET  /docs   /docs/{id}    GET /docs/search?q=
-//   POST /docs/upload
-//   POST /chat/sessions        POST /chat/sessions/{id}/messages   GET /chat/sessions/{id}
-//
-// Every method normalizes the (loosely-specified) backend payloads into the shapes
-// the UI expects, and falls back to seed data if the backend is offline.
+// ============================================================================
+//  CENTRALISED API SYSTEM
+//  Single source of truth for ALL backend calls (Obital FastAPI + future
+//  StudyBuddy /api routes). Every feature — chat, lessons, docs, study-set
+//  generation, uploads — goes through this module. The Obital backend is the
+//  authoritative integration; endpoints follow System Documentation §10.2.
+// ============================================================================
 
 import { CONFIG } from './config.js';
 import * as SEED from './seed.js';
 
-export const backend = { online: false, lastError: null };
+export const backend = { online: false, lastError: null, mode: 'demo' };
 
-async function req(path, opts = {}, timeout = 8000) {
+// optional bearer token (production JWT path); attached to every request
+let authToken = null;
+export function setAuthToken(t) { authToken = t; }
+
+function headers(extra = {}) {
+  const h = { 'Content-Type': 'application/json', ...extra };
+  if (authToken) h['Authorization'] = 'Bearer ' + authToken;
+  return h;
+}
+
+// Low-level request with timeout. Returns parsed JSON, or raw text, or a Response
+// (when caller wants the stream).
+async function request(path, { method = 'GET', body, timeout = 8000, raw = false } = {}) {
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeout);
+  const timer = setTimeout(() => ctrl.abort(), timeout);
   try {
     const res = await fetch(CONFIG.API_BASE + path, {
-      ...opts,
+      method,
       signal: ctrl.signal,
-      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+      headers: headers(),
+      body: body != null ? JSON.stringify(body) : undefined,
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (raw) return res;
     const ct = res.headers.get('content-type') || '';
     return ct.includes('application/json') ? res.json() : res.text();
   } finally {
-    clearTimeout(t);
+    clearTimeout(timer);
   }
 }
 
 export async function checkHealth() {
   try {
-    await req('/health', {}, CONFIG.HEALTH_TIMEOUT_MS);
-    backend.online = true;
-    backend.lastError = null;
+    await request('/health', { timeout: CONFIG.HEALTH_TIMEOUT_MS });
+    backend.online = true; backend.mode = 'live'; backend.lastError = null;
   } catch (e) {
-    backend.online = false;
-    backend.lastError = e.message;
+    backend.online = false; backend.mode = 'demo'; backend.lastError = e.message;
   }
   return backend.online;
 }
 
-// ---- helpers to dig values out of unknown JSON shapes ----
-const pick = (o, keys, dflt) => {
-  for (const k of keys) if (o && o[k] != null) return o[k];
-  return dflt;
-};
-const asArray = (d) => (Array.isArray(d) ? d : d?.items || d?.results || d?.lessons || d?.docs || d?.data || []);
+// ---- shape helpers (backend payloads are loosely specified) ----
+const pick = (o, keys, dflt) => { for (const k of keys) if (o && o[k] != null) return o[k]; return dflt; };
+const asArray = (d) => Array.isArray(d) ? d
+  : d?.items || d?.results || d?.lessons || d?.docs || d?.documents || d?.messages || d?.data || [];
+function shuffle(a) { const r = [...a]; for (let i = r.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [r[i], r[j]] = [r[j], r[i]]; } return r; }
 
-// ---------- LESSONS -> level map ----------
+// ============================ LESSONS / LEVEL MAP ===========================
 export async function getLessons() {
-  if (!backend.online) return seededLevels();
+  if (!backend.online) return { subjects: SEED.SEED_SUBJECTS, levels: SEED.SEED_LEVELS };
   try {
-    const data = await req('/lessons');
-    const lessons = asArray(data);
-    if (!lessons.length) return seededLevels();
-    // Group lessons into a single "Curriculum" subject for the level map
+    const lessons = asArray(await request('/lessons'));
+    if (!lessons.length) return { subjects: SEED.SEED_SUBJECTS, levels: SEED.SEED_LEVELS };
     const levels = lessons.map((l, i) => ({
       id: String(pick(l, ['id', 'lesson_id', 'slug'], i)),
-      subject_id: 'curriculum',
-      level_number: i + 1,
-      type: 'quiz',
+      subject_id: 'curriculum', level_number: i + 1, type: 'quiz',
       title: pick(l, ['title', 'name', 'topic'], `Lesson ${i + 1}`),
     }));
-    return {
-      subjects: [{ id: 'curriculum', name: 'Curriculum', icon: '📖' }],
-      levels: { curriculum: levels },
-    };
-  } catch (e) {
-    backend.online = false;
-    return seededLevels();
-  }
+    return { subjects: [{ id: 'curriculum', name: 'Curriculum', icon: '📖' }], levels: { curriculum: levels } };
+  } catch { backend.online = false; return { subjects: SEED.SEED_SUBJECTS, levels: SEED.SEED_LEVELS }; }
 }
 
-function seededLevels() {
-  return { subjects: SEED.SEED_SUBJECTS, levels: SEED.SEED_LEVELS };
-}
-
-// ---------- LESSON DETAIL -> questions / flashcards ----------
 export async function getLevelContent(level) {
-  // Seed-backed levels short-circuit to local content
   const seedQ = SEED.SEED_QUESTIONS[level.id];
   const seedF = SEED.SEED_FLASHCARDS[level.id];
   if (level.type === 'flashcard' && seedF) return { type: 'flashcard', cards: seedF };
   if (seedQ) return { type: 'quiz', questions: seedQ };
-
   if (backend.online && level.subject_id === 'curriculum') {
     try {
-      const data = await req(`/lessons/${encodeURIComponent(level.id)}`);
-      const qs = normalizeQuestions(data);
+      const qs = normalizeQuestions(await request(`/lessons/${encodeURIComponent(level.id)}`));
       if (qs.length) return { type: 'quiz', questions: qs };
-    } catch (_) { /* fall through */ }
+    } catch { /* fall through */ }
   }
   if (level.type === 'flashcard') return { type: 'flashcard', cards: SEED.SEED_FLASHCARDS['py-3'] };
   return { type: 'quiz', questions: SEED.genericQuestions(level.title) };
 }
 
 function normalizeQuestions(data) {
-  // lessons/{id} may expose quiz schemas / qa pairs in many shapes
-  let raw = data?.questions || data?.quiz || data?.qa || data?.qa_pairs || data?.items || [];
-  if (data?.quiz?.questions) raw = data.quiz.questions;
+  let raw = data?.questions || data?.quiz?.questions || data?.quiz || data?.qa || data?.qa_pairs || data?.items || [];
   if (!Array.isArray(raw)) return [];
   return raw.slice(0, 8).map((q, i) => {
     const body = pick(q, ['body', 'question', 'prompt', 'q', 'text'], `Question ${i + 1}`);
@@ -112,101 +100,176 @@ function normalizeQuestions(data) {
       if (!options.includes(answer) && answer) options = [...options, answer];
       return { id: `q${i}`, type: 'mcq', body, options: shuffle(options), answer, explanation };
     }
-    // open-ended / no options -> render as a flip "reveal answer" card style mcq
     return { id: `q${i}`, type: 'open', body, answer: String(answer), explanation };
   });
 }
 
-function shuffle(a) {
-  const arr = [...a];
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
-}
-
-// ---------- DOCS ----------
+// =============================== DOCS / LIBRARY =============================
 export async function getDocs() {
   if (!backend.online) return SEED.SEED_DOCS;
   try {
-    const data = await req('/docs');
-    const docs = asArray(data);
+    const docs = asArray(await request('/docs'));
     if (!docs.length) return SEED.SEED_DOCS;
     return docs.map((d, i) => ({
       id: String(pick(d, ['id', 'doc_id'], i)),
       title: pick(d, ['title', 'name', 'filename', 'source'], `Document ${i + 1}`),
       chunks: pick(d, ['chunks', 'chunk_count', 'num_chunks'], '—'),
     }));
-  } catch (_) {
-    return SEED.SEED_DOCS;
-  }
+  } catch { return SEED.SEED_DOCS; }
 }
 
 export async function searchDocs(q) {
-  if (!backend.online) {
-    return SEED.SEED_DOCS.filter((d) => d.title.toLowerCase().includes(q.toLowerCase()));
-  }
+  if (!backend.online) return SEED.SEED_DOCS.filter((d) => d.title.toLowerCase().includes(q.toLowerCase()));
   try {
-    const data = await req(`/docs/search?q=${encodeURIComponent(q)}`);
-    const docs = asArray(data);
+    const docs = asArray(await request(`/docs/search?q=${encodeURIComponent(q)}`));
     return docs.map((d, i) => ({
       id: String(pick(d, ['id', 'doc_id'], i)),
       title: pick(d, ['title', 'name', 'snippet', 'text'], `Result ${i + 1}`),
       chunks: pick(d, ['chunks', 'score'], '—'),
     }));
-  } catch (_) {
-    return [];
-  }
+  } catch { return []; }
 }
 
-// ---------- CHAT ----------
+// document upload (POST /docs/upload) — multipart. Returns {ok, message}.
+export async function uploadDoc(file) {
+  if (!backend.online) return { ok: false, message: 'Backend offline — upload needs the Obital API running.' };
+  try {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('account_id', CONFIG.ACCOUNT_ID);
+    const res = await fetch(CONFIG.API_BASE + '/docs/upload', {
+      method: 'POST',
+      headers: authToken ? { Authorization: 'Bearer ' + authToken } : {},
+      body: fd,
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return { ok: true, message: 'Uploaded & queued for ingestion.' };
+  } catch (e) { return { ok: false, message: 'Upload failed: ' + e.message }; }
+}
+
+// ============================ CHAT (Obital sessions) ========================
+//  Lifecycle per System Docs §10.2:
+//    POST /chat/sessions                       -> { session_id }
+//    POST /chat/sessions/{id}/messages         -> streams processed output
+//    GET  /chat/sessions/{id}                  -> full interaction history
+//  This client manages the session, handles JSON / plain-text / streamed
+//  replies, and falls back to reading history if the POST body is empty.
 let sessionId = null;
 
 export async function ensureSession() {
   if (!backend.online) return null;
   if (sessionId) return sessionId;
   try {
-    const data = await req('/chat/sessions', { method: 'POST', body: JSON.stringify({ account_id: CONFIG.ACCOUNT_ID }) });
-    sessionId = pick(data, ['session_id', 'id'], null);
+    const data = await request('/chat/sessions', { method: 'POST', body: { account_id: CONFIG.ACCOUNT_ID } });
+    sessionId = pick(data, ['session_id', 'id', 'sessionId'], null);
     return sessionId;
-  } catch (_) {
-    return null;
-  }
+  } catch { return null; }
 }
 
-export async function sendChat(message, context) {
+export function resetSession() { sessionId = null; }
+
+// Extract the assistant's reply text from any reasonable shape.
+function extractReply(data) {
+  if (data == null) return null;
+  if (typeof data === 'string') return data.trim() || null;
+  const direct = pick(data, ['reply', 'response', 'message', 'output', 'content', 'text', 'answer'], null);
+  if (typeof direct === 'string') return direct;
+  if (direct && typeof direct === 'object') return pick(direct, ['content', 'text'], JSON.stringify(direct));
+  // message arrays (history-style)
+  const arr = asArray(data);
+  if (arr.length) {
+    const assistant = [...arr].reverse().find((m) => /assistant|bot|ai/i.test(pick(m, ['role', 'sender', 'type'], '')));
+    const m = assistant || arr[arr.length - 1];
+    return pick(m, ['content', 'text', 'message'], null);
+  }
+  return null;
+}
+
+// Read a streamed (text/event-stream or chunked) response into one string.
+async function readStream(res) {
+  const reader = res.body?.getReader();
+  if (!reader) return (await res.text()).trim() || null;
+  const dec = new TextDecoder();
+  let buf = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+  }
+  // strip common SSE "data:" framing if present
+  if (/^data:/m.test(buf)) {
+    buf = buf.split(/\n/).filter((l) => l.startsWith('data:')).map((l) => l.replace(/^data:\s?/, '')).join('');
+    try { const j = JSON.parse(buf); return extractReply(j) || buf; } catch { /* plain */ }
+  }
+  return buf.trim() || null;
+}
+
+// High-level: send a message, return grounded reply { text, grounded, sources }.
+export async function sendChat(message, context = {}) {
   if (backend.online) {
     const sid = await ensureSession();
     if (sid) {
       try {
-        const data = await req(`/chat/sessions/${encodeURIComponent(sid)}/messages`, {
+        const res = await request(`/chat/sessions/${encodeURIComponent(sid)}/messages`, {
           method: 'POST',
-          body: JSON.stringify({ message, context, account_id: CONFIG.ACCOUNT_ID }),
-        }, 20000);
-        const reply = pick(data, ['reply', 'response', 'message', 'output', 'content', 'text'], null);
-        if (reply) return typeof reply === 'string' ? reply : JSON.stringify(reply);
-        if (typeof data === 'string') return data;
+          timeout: CONFIG.CHAT_TIMEOUT_MS,
+          raw: true,
+          body: { message, context, account_id: CONFIG.ACCOUNT_ID, use_library: context.useLibrary !== false },
+        });
+        const ct = res.headers.get('content-type') || '';
+        let reply, payload;
+        if (ct.includes('application/json')) { payload = await res.json(); reply = extractReply(payload); }
+        else { reply = await readStream(res); }
+        // fallback: if the POST didn't return the text, pull it from history
+        if (!reply) {
+          try { reply = extractReply(await request(`/chat/sessions/${encodeURIComponent(sid)}`)); } catch { /* ignore */ }
+        }
+        if (reply) {
+          const sources = payload ? pick(payload, ['sources', 'citations', 'chunks'], []) : [];
+          return { text: reply, grounded: true, sources: Array.isArray(sources) ? sources : [] };
+        }
+        return { text: '⚠️ The tutor returned an empty response. Try rephrasing.', grounded: true, sources: [] };
       } catch (e) {
-        return `⚠️ Backend chat error (${e.message}). Falling back to offline tutor.\n\n` + offlineTutor(message, context);
+        return { text: `⚠️ Couldn't reach the Obital chat API (${e.message}). Using offline tutor.\n\n` + offlineTutor(message, context), grounded: false, sources: [] };
       }
     }
   }
-  return offlineTutor(message, context);
+  return { text: offlineTutor(message, context), grounded: false, sources: [] };
 }
 
-// Lightweight offline "Holy Tutor" so the chat works without a backend.
+// Lightweight offline "Holy Tutor" fallback so chat is usable without a backend.
 function offlineTutor(message, context) {
   const topic = context?.topic ? ` on **${context.topic}**` : '';
   const m = message.toLowerCase();
-  if (m.includes('why') && m.includes('wrong')) {
-    return `Great question. A wrong answer usually means a small concept gap${topic}. Re-read the explanation shown after the question, identify the one keyword you missed, then try a similar question. Want an example?`;
+  if (m.includes('why') && m.includes('wrong'))
+    return `A wrong answer usually means one small concept gap${topic}. Re-read the explanation, find the keyword you missed, then try a similar question. Want a worked example?`;
+  if (m.includes('example'))
+    return `Worked example${topic}:\n1. Identify what's given.\n2. Pick the relevant rule/formula.\n3. Substitute carefully and simplify.\n\n(Start the Obital backend for syllabus-grounded answers with citations.)`;
+  if (m.includes('explain'))
+    return `Let's break it down${topic}: one core idea plus a couple of supporting rules. Master the core idea first — edge cases follow. Ask "show me an example" to see it applied.`;
+  return `I'm your offline study tutor${topic}. I can explain concepts, give examples, or analyse mistakes. Connect the Obital backend (port 8000) for RAG-grounded answers with source citations.`;
+}
+
+// ===================== STUDY SETS (NotebookLM-style) =======================
+//  Tries POST /api/study/generate (poster contract) then falls back to a
+//  local generator built from level/library content.
+export async function generateStudySet({ topic, format = 'quiz', count = 5 }) {
+  if (backend.online) {
+    try {
+      const data = await request('/api/study/generate', {
+        method: 'POST', timeout: CONFIG.CHAT_TIMEOUT_MS,
+        body: { topic, format, count, account_id: CONFIG.ACCOUNT_ID },
+      });
+      const items = normalizeQuestions(data);
+      if (items.length) return { items, grounded: true };
+    } catch { /* fall back */ }
   }
-  if (m.includes('example')) {
-    return `Here's a worked example${topic}:\n\n1. Identify what's given.\n2. Pick the relevant formula or rule.\n3. Substitute carefully and simplify.\n\n(Connect the Obital backend for syllabus-grounded, RAG-cited answers.)`;
+  // local fallback generator
+  if (format === 'flashcard') {
+    return { items: [
+      { front: `Define: ${topic}`, back: `${topic} is a core concept in this subject. Connect the backend for grounded notes.` },
+      { front: `Why does ${topic} matter?`, back: `It underpins later topics and appears frequently in assessments.` },
+    ], grounded: false };
   }
-  if (m.includes('explain')) {
-    return `Let's break it down${topic}. Think of it as one core idea plus a couple of supporting rules. Master the core idea first, then the edge cases follow. Ask me "show me an example" to see it in action.`;
-  }
-  return `I'm your offline study tutor${topic}. I can explain concepts, give examples, or analyse mistakes. Start the Obital backend (port 8000) for syllabus-grounded answers with citations.`;
+  return { items: SEED.genericQuestions(topic), grounded: false };
 }

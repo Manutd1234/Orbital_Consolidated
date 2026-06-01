@@ -17,10 +17,18 @@
     <div class="auth-card">
       <div class="auth-logo">🚀</div>
       <h1>StudyBuddy</h1>
-      <p class="auth-tag">Make learning feel as rewarding as gaming.</p>
+      <p class="auth-tag">Search, train, customise, and focus like an academic weapon.</p>
+      <div class="auth-tabs">
+        <button class="auth-tab active" id="tab-login">Log in</button>
+        <button class="auth-tab" id="tab-signup">Sign up</button>
+      </div>
       <div class="auth-field">
-        <label for="username">Choose your astronaut name</label>
+        <label for="username">Username</label>
         <input id="username" type="text" placeholder="e.g. Alex" maxlength="24" autocomplete="off" />
+      </div>
+      <div class="auth-field" id="pin-field">
+        <label for="pin">PIN (4–12 digits)</label>
+        <input id="pin" type="password" inputmode="numeric" placeholder="••••" maxlength="12" autocomplete="off" />
       </div>
       <button id="btn-login" class="btn btn-primary btn-block">Launch 🚀</button>
       <div id="backend-status" class="backend-status">Checking backend…</div>
@@ -29,34 +37,35 @@
 
   <!-- Main App -->
   <div id="app" class="app hidden">
-    <!-- Top HUD -->
-    <header class="hud">
-      <div class="hud-left">
-        <span class="hud-logo">🚀 StudyBuddy</span>
-      </div>
-      <div class="hud-stats">
-        <div class="stat pill" title="StudyCoins"><span class="stat-icon">🪙</span><span id="hud-coins">0</span></div>
-        <div class="stat pill" title="Daily streak"><span class="stat-icon" id="streak-flame">🔥</span><span id="hud-streak">0</span></div>
-        <div class="stat pill rank-pill" title="Rank &amp; XP">
-          <span class="stat-icon">⭐</span>
-          <span id="hud-rank">Novice</span>
-          <div class="xp-mini"><div id="hud-xp-fill" class="xp-mini-fill"></div></div>
+    <!-- Left sidebar (desktop) -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-logo">🚀 <span>StudyBuddy</span></div>
+      <nav class="side-nav" id="side-nav"></nav>
+      <button class="theme-toggle" id="theme-toggle" title="Toggle theme">🌙 Theme</button>
+    </aside>
+
+    <!-- Main column -->
+    <div class="main-col">
+      <header class="hud">
+        <div class="hud-left">
+          <button class="hamburger" id="hamburger">☰</button>
+          <span class="hud-title" id="hud-title">Dashboard</span>
         </div>
-        <button class="connection-dot" id="conn-dot" title="Backend connection"></button>
-      </div>
-    </header>
+        <div class="hud-stats">
+          <div class="stat pill" title="StudyCoins"><span class="stat-icon">🪙</span><span id="hud-coins">0</span></div>
+          <div class="stat pill" title="Daily streak"><span class="stat-icon" id="streak-flame">🔥</span><span id="hud-streak">0</span></div>
+          <div class="stat pill rank-pill" title="Rank &amp; XP">
+            <span class="stat-icon">⭐</span><span id="hud-rank">Novice</span>
+            <div class="xp-mini"><div id="hud-xp-fill" class="xp-mini-fill"></div></div>
+          </div>
+          <button class="connection-dot" id="conn-dot" title="Backend connection"></button>
+        </div>
+      </header>
+      <main id="view" class="view"></main>
+    </div>
 
-    <!-- View container -->
-    <main id="view" class="view"></main>
-
-    <!-- Bottom / side nav -->
-    <nav class="navbar">
-      <button class="nav-btn active" data-route="home"><span>🗺️</span>Learn</button>
-      <button class="nav-btn" data-route="leaderboard"><span>🏆</span>Ranks</button>
-      <button class="nav-btn" data-route="shop"><span>🛒</span>Shop</button>
-      <button class="nav-btn" data-route="docs"><span>📚</span>Docs</button>
-      <button class="nav-btn" data-route="profile"><span>👤</span>Profile</button>
-    </nav>
+    <!-- Mobile bottom nav (subset) -->
+    <nav class="navbar" id="navbar"></nav>
 
     <!-- Floating chatbot button -->
     <button id="chat-fab" class="chat-fab" title="Ask Holy Tutor">💬</button>
@@ -68,7 +77,12 @@
           <strong>Holy Tutor</strong>
           <div id="chat-context" class="chat-context">Discussing: General</div>
         </div>
-        <button id="chat-close" class="icon-btn">✕</button>
+        <div class="chat-head-right">
+          <label class="lib-toggle" title="Ground answers in the Library (RAG)">
+            <input type="checkbox" id="chat-lib-toggle" checked /> Library
+          </label>
+          <button id="chat-close" class="icon-btn">✕</button>
+        </div>
       </div>
       <div id="chat-messages" class="chat-messages"></div>
       <div class="chat-quick">
@@ -81,11 +95,10 @@
         <button type="submit" class="btn btn-primary">Send</button>
       </form>
     </aside>
+    <div class="scrim" id="scrim"></div>
   </div>
 
-  <!-- Toast / animation layer -->
   <div id="fx-layer" class="fx-layer"></div>
-
   <script type="module" src="./js/app.js"></script>
 </body>
 </html>

@@ -16,7 +16,8 @@ const DEFAULT = {
   inventory: {},     // itemId -> count
   activity: {},      // 'YYYY-MM-DD' -> levels completed that day
   threeStars: 0,
-  settings: { tts: false, largeText: false, ttsRate: 1 },
+  settings: { tts: false, largeText: false, ttsRate: 1, theme: 'dark' },
+  dailyGoal: 3, // levels per day
 };
 
 let state = load();
@@ -165,3 +166,7 @@ export function consume(itemId) {
 }
 
 export function setSetting(key, val) { state.settings[key] = val; save(); }
+export function setDailyGoal(n) { state.dailyGoal = Math.max(1, n | 0); save(); }
+
+// levels completed today (for dashboard goal ring)
+export function todayCount() { return state.activity[new Date().toISOString().slice(0, 10)] || 0; }

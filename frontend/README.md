@@ -11,17 +11,28 @@ instantly in Chrome with no bundler or `npm install` required.
 
 ## ✨ Features
 
-| Area | What it does |
-|------|--------------|
-| 🗺️ **Level Map** | Winding Candy-Crush-style path with sequential locking, stars, and subject tabs. Levels are sourced from the Obital `GET /lessons` endpoint (falls back to bundled demo content). |
-| 🎮 **Quiz / Flashcards** | MCQ cards with colour feedback, 3-life system, flashcard flip + self-rating, progress bar, hint/skip power-ups. |
-| 🏆 **Leaderboard** | Weekly & All-Time tabs, ranked rivals, your row pinned. |
-| 🛒 **Shop** | StudyCoins economy: streak freeze, power-ups, themes, avatars. Idempotent purchases. |
-| 👤 **Profile** | XP/rank progression (Novice → Legend), streak engine, GitHub-style activity heatmap, achievement badges, settings. |
-| 📚 **Docs Explorer** | Browse & search ingested documents via `GET /docs` and `GET /docs/search`. |
-| 🤖 **Holy Tutor Chatbot** | Context-aware side panel wired to `POST /chat/sessions` + `/messages`, with an offline tutor fallback. |
-| 🔊 **Text-to-Speech** | Web Speech API for questions & chatbot replies, adjustable speed, large-text mode. |
-| 📲 **PWA** | Web manifest + service worker (cache-first static, network-first API). Installable & offline-capable. |
+Left-sidebar app shell with **one tab per feature** (poster IA), each tagged with a
+delivery status (Done / In progress / Backend / Planned).
+
+| Tab | What it does |
+|-----|--------------|
+| 🏠 **Dashboard** | Greeting, daily-goal ring, rank XP, stats, FAQ accordion, quick-jump tiles, theme toggle. |
+| 🗺️ **Learn** | Winding Candy-Crush level map (sequential locking, stars, subject tabs) from `GET /lessons`. |
+| 📚 **Library** | Browse & search the 25,702-doc Holy Grail catalog via `GET /docs` + `/docs/search`. |
+| 🤖 **StudyBuddy AI** | RAG-grounded tutor as a full tab **and** floating widget — routed through the centralised client to Obital `POST /chat/sessions` + `/messages`. Library-context toggle, source citations, grounding tag, TTS. |
+| 🧩 **Study Sets** | NotebookLM-style quiz/flashcard generation (`POST /api/study/generate`) with local fallback. |
+| 📤 **Upload / Parse** | Drag-drop PDF/PNG/JPG → `POST /docs/upload` (extract → chunk → embed, user-scoped). |
+| 📝 **AI Notes** | Curated note drafts queued for approval (grounded via chat API). |
+| ☁️ **Contribute** | Account-scoped contribution + Azure ML path (planned). |
+| ⚔️ **Focus Raids** | Pomodoro co-op boss battle + RAG Trivia Arena. |
+| 👥 **Social** | Friends, online presence, raid invites. |
+| 🏆 **Leaderboard** | Weekly & All-Time, your row pinned. |
+| 🛒 **Shop** | StudyCoins economy: power-ups, themes, avatars (idempotent). |
+| 🧑‍🚀 **Avatar** | Locker-style cosmetic preview/equip. |
+| 👤 **Profile** | XP/rank (Novice→Legend), streak engine, activity heatmap, badges, settings. |
+
+Cross-cutting: **Web Speech TTS**, large-text & light/dark themes, **PWA** (manifest + service
+worker), and a graceful **demo-data fallback** on every backend call.
 
 ---
 

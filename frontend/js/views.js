@@ -5,7 +5,8 @@ import * as SEED from './seed.js';
 import { CONFIG } from './config.js';
 import { toast, coinFloat, confetti } from './fx.js';
 import { speak } from './tts.js';
-import { openChat, setChatContext } from './chatbot.js';
+import { openChat, setChatContext, rehydrate } from './chatbot.js';
+import { FEATURES, STATUS_LABEL } from './config.js';
 
 const el = (id) => document.getElementById(id);
 const view = () => el('view');
@@ -13,6 +14,11 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 
 let MAP = null;        // { subjects, levels }
 let activeSubject = null;
+
+// navigation hook injected by app.js so views can route between tabs
+let navFn = null;
+export function setNavigator(fn) { navFn = fn; }
+function go(route) { navFn && navFn(route); }
 
 export async function refreshHUD() {
   const st = S.getState();
@@ -319,12 +325,12 @@ export function renderShop() {
   refreshHUD();
 }
 
-// =================== DOCS ===================
-export async function renderDocs() {
-  view().innerHTML = `<h2 class="section-title">📚 Document Explorer</h2>
-    <p class="section-sub">Source notes ingested by the Obital pipeline. The tutor can reference these.</p>
+// =================== LIBRARY (docs) ===================
+export async function renderLibrary() {
+  view().innerHTML = `<h2 class="section-title">📚 Holy Grail Library</h2>
+    <p class="section-sub">${CONFIG.LIBRARY_TOTAL.toLocaleString()} resources ingested by the Obital pipeline · the tutor cites these via RAG.</p>
     <div class="doc-search">
-      <input id="doc-q" placeholder="Search documents…" />
+      <input id="doc-q" placeholder="Search the library…" />
       <button class="btn btn-primary" id="doc-go">Search</button>
     </div>
     <div id="doc-list"><p class="section-sub">Loading…</p></div>`;
@@ -410,6 +416,339 @@ export function renderProfile() {
   el('set-large').onchange = (e) => { S.setSetting('largeText', e.target.checked); document.body.classList.toggle('large-text', e.target.checked); };
   el('set-rate').onchange = (e) => S.setSetting('ttsRate', parseFloat(e.target.value));
   el('btn-logout').onclick = () => { S.logout(); location.reload(); };
+  refreshHUD();
+}
+
+// =================== DASHBOARD ===================
+export function renderDashboard() {
+  const st = S.getState();
+  const r = S.rankInfo();
+  const done = S.todayCount();
+  const goal = st.dailyGoal || 3;
+  const pct = Math.min(100, Math.round((done / goal) * 100));
+  const completed = S.completedCount();
+
+  view().innerHTML = `
+    <div class="dash-grid">
+      <div>
+        <div class="dash-hero">
+          <h2 class="section-title" style="margin:0">Good to see you, ${esc(st.username)} 👋</h2>
+          <p class="section-sub">${r.name} · ${r.pct}% to next rank · ${api.backend.online ? '🟢 backend live' : '🟡 demo mode'}</p>
+          <div class="goal-row">
+            <span>🎯 Daily goal</span>
+            <div class="goal-bar"><div class="goal-fill" style="width:${pct}%"></div></div>
+            <strong>${done}/${goal}</strong>
+          </div>
+          <div class="goal-row">
+            <span>⭐ Rank XP</span>
+            <div class="goal-bar"><div class="goal-fill" style="width:${r.pct}%"></div></div>
+            <strong>${st.xp}</strong>
+          </div>
+        </div>
+
+        <h3 style="margin-top:18px">Jump back in</h3>
+        <div class="quick-tiles" id="dash-tiles"></div>
+      </div>
+
+      <div>
+        <div class="card">
+          <h3>📊 Your stats</h3>
+          <div class="goal-row"><span>🪙 Coins</span><strong style="margin-left:auto">${st.coins}</strong></div>
+          <div class="goal-row"><span>🔥 Streak</span><strong style="margin-left:auto">${st.current_streak} days</strong></div>
+          <div class="goal-row"><span>✅ Levels</span><strong style="margin-left:auto">${completed}</strong></div>
+        </div>
+        <h3 style="margin-top:16px">❓ FAQ</h3>
+        <details class="faq-item"><summary>How does grounding work?</summary><p>The AI tutor retrieves Library chunks via RAG and cites them. With the backend offline it uses a clearly-labelled offline tutor.</p></details>
+        <details class="faq-item"><summary>How do I earn StudyCoins?</summary><p>Complete levels (+10), keep a 7-day streak (+50 bonus), and rank in the weekly top-10.</p></details>
+        <details class="faq-item"><summary>Is my data synced?</summary><p>Progress is saved locally now; the production path syncs to Azure SQL + Firebase.</p></details>
+      </div>
+    </div>`;
+
+  const tiles = [
+    { r: 'learn', i: '🗺️', t: 'Continue learning' },
+    { r: 'chat', i: '🤖', t: 'Ask the tutor' },
+    { r: 'studysets', i: '🧩', t: 'Generate a quiz' },
+    { r: 'game', i: '⚔️', t: 'Start a Focus Raid' },
+    { r: 'library', i: '📚', t: 'Browse Library' },
+    { r: 'shop', i: '🛒', t: 'Visit shop' },
+  ];
+  el('dash-tiles').innerHTML = tiles.map((x) => `<button class="quick-tile" data-go="${x.r}"><span class="qt-ico">${x.i}</span>${x.t}</button>`).join('');
+  el('dash-tiles').querySelectorAll('[data-go]').forEach((b) => b.onclick = () => go(b.dataset.go));
+
+  // editable goal
+  const goalRow = view().querySelector('.goal-row');
+  goalRow.style.cursor = 'pointer';
+  goalRow.title = 'Click to change daily goal';
+  goalRow.onclick = () => {
+    const v = parseInt(prompt('Daily goal (levels/day):', goal));
+    if (v > 0) { S.setDailyGoal(v); renderDashboard(); }
+  };
+  refreshHUD();
+}
+
+// =================== STUDYBUDDY AI (chat tab) ===================
+// Re-parents the floating chat panel into the view so the tab hosts the real chat.
+export function renderChatTab() {
+  setChatContext({ topic: 'General study help' });
+  view().innerHTML = `<h2 class="section-title">🤖 StudyBuddy AI</h2>
+    <p class="section-sub">RAG-grounded tutor via the Obital chat API. Toggle <strong>Library</strong> to cite sources.</p>
+    <div class="chat-embed" id="chat-embed"></div>`;
+  const host = el('chat-embed');
+  const panel = el('chat-panel');
+  panel.classList.remove('hidden');
+  panel.classList.add('embedded');
+  host.appendChild(panel);
+  el('chat-fab').style.display = 'none';
+  rehydrate();
+  refreshHUD();
+}
+
+// Move the chat panel back to the body as a floating widget.
+export function dockChat() {
+  const panel = el('chat-panel');
+  if (!panel) return;
+  panel.classList.remove('embedded');
+  panel.classList.add('hidden');
+  el('app').appendChild(panel);
+  el('chat-fab').style.display = '';
+}
+
+// =================== STUDY SETS (NotebookLM-style) ===================
+export function renderStudySets() {
+  view().innerHTML = `<h2 class="section-title">🧩 Study Set Generator
+    <span class="status-badge status-progress">${STATUS_LABEL.progress}</span></h2>
+    <p class="section-sub">NotebookLM-style quiz & flashcard generation from Library / your uploads (POST /api/study/generate).</p>
+    <div class="gen-form">
+      <input id="gen-topic" placeholder="Topic, e.g. Electromagnetic Induction" />
+      <select id="gen-format"><option value="quiz">Quiz (MCQ)</option><option value="flashcard">Flashcards</option></select>
+      <select id="gen-count">${[3,5,8].map((n)=>`<option>${n}</option>`).join('')}</select>
+      <button class="btn btn-primary" id="gen-go">Generate</button>
+    </div>
+    <div id="gen-out"></div>`;
+  el('gen-go').onclick = async () => {
+    const topic = el('gen-topic').value.trim();
+    if (!topic) return toast('Enter a topic first');
+    const format = el('gen-format').value;
+    const count = parseInt(el('gen-count').value);
+    const out = el('gen-out');
+    out.innerHTML = '<p class="section-sub">Generating…</p>';
+    const { items, grounded } = await api.generateStudySet({ topic, format, count });
+    out.innerHTML = `<div class="banner">${grounded ? '🟢 Generated from backend (grounded).' : '🟡 Offline sample — connect the backend for grounded, cited sets.'}</div>`;
+    if (format === 'flashcard') {
+      out.innerHTML += `<div class="grid">${items.map((c) => `<div class="card"><strong>${esc(c.front)}</strong><div class="muted" style="margin-top:8px">${esc(c.back)}</div></div>`).join('')}</div>`;
+    } else {
+      out.innerHTML += items.map((q, i) => `<div class="card" style="margin-bottom:10px">
+        <strong>Q${i + 1}. ${esc(q.body)}</strong>
+        ${q.options ? `<div style="margin-top:8px">${q.options.map((o) => `<div class="muted">• ${esc(o)}${o === q.answer ? ' ✅' : ''}</div>`).join('')}</div>` : `<div class="muted" style="margin-top:8px">Answer: ${esc(q.answer)}</div>`}
+        ${q.explanation ? `<div class="explanation" style="margin-top:8px">${esc(q.explanation)}</div>` : ''}
+      </div>`).join('');
+    }
+  };
+  refreshHUD();
+}
+
+// =================== UPLOAD / PARSER ===================
+export function renderUpload() {
+  view().innerHTML = `<h2 class="section-title">📤 Upload &amp; Parse
+    <span class="status-badge status-progress">${STATUS_LABEL.progress}</span></h2>
+    <p class="section-sub">Upload PDF / PNG / JPG notes → text + vision extraction → chunk → embed → private to your account (POST /docs/upload).</p>
+    <div class="dropzone" id="dz">
+      <div class="dz-ico">📄</div>
+      <p><strong>Drop a file here</strong> or click to browse</p>
+      <p class="muted">PDF, PNG, JPG · max 10MB · stored with your user_id</p>
+      <input type="file" id="dz-input" accept=".pdf,.png,.jpg,.jpeg" hidden />
+    </div>
+    <div class="upload-list" id="dz-list"></div>`;
+  const dz = el('dz'), input = el('dz-input'), list = el('dz-list');
+  dz.onclick = () => input.click();
+  dz.ondragover = (e) => { e.preventDefault(); dz.classList.add('drag'); };
+  dz.ondragleave = () => dz.classList.remove('drag');
+  dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove('drag'); handle(e.dataTransfer.files[0]); };
+  input.onchange = () => handle(input.files[0]);
+  async function handle(file) {
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) return toast('File exceeds 10MB');
+    const row = document.createElement('div');
+    row.className = 'upload-row';
+    row.innerHTML = `<span>${/pdf$/i.test(file.name) ? '📕' : '🖼️'}</span><span>${esc(file.name)}</span><span class="u-status">Uploading…</span>`;
+    list.prepend(row);
+    const res = await api.uploadDoc(file);
+    row.querySelector('.u-status').textContent = res.ok ? '✅ ' + res.message : '⚠️ ' + res.message;
+  }
+  refreshHUD();
+}
+
+// =================== AI NOTES (curated, backend) ===================
+export function renderNotes() {
+  view().innerHTML = `<h2 class="section-title">📝 Curated AI Notes
+    <span class="status-badge status-backend">${STATUS_LABEL.backend}</span></h2>
+    <div class="banner">AI-generated notes are produced from Library context and <strong>queued for approval</strong> before becoming shared resources — this stops weak/hallucinated notes from spreading.</div>
+    <div class="gen-form">
+      <input id="note-topic" placeholder="Generate a note on… e.g. Faraday's Law" />
+      <button class="btn btn-primary" id="note-go">Generate draft</button>
+    </div>
+    <div id="note-out"></div>`;
+  el('note-go').onclick = async () => {
+    const topic = el('note-topic').value.trim();
+    if (!topic) return toast('Enter a topic');
+    const out = el('note-out');
+    out.innerHTML = '<p class="section-sub">Drafting…</p>';
+    const { text, grounded, sources } = await api.sendChat(`Write concise revision notes on ${topic} with key points and one worked example.`, { topic, useLibrary: true });
+    out.innerHTML = `<div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong>${esc(topic)}</strong>
+        <span class="status-badge status-progress">Pending approval</span>
+      </div>
+      <p style="margin-top:10px;white-space:pre-wrap">${esc(text)}</p>
+      ${sources?.length ? `<div class="msg-sources">📎 ${sources.map((s)=>esc(typeof s==='string'?s:(s.title||'source'))).join(' · ')}</div>` : ''}
+      <div class="banner" style="margin-top:12px">${grounded ? '🟢 Grounded draft.' : '🟡 Offline draft — connect the backend for grounded, cited notes.'} An admin must approve before this is searchable.</div>
+    </div>`;
+  };
+  refreshHUD();
+}
+
+// =================== CONTRIBUTE (Azure ML, planned) ===================
+export function renderContribute() {
+  view().innerHTML = `<h2 class="section-title">☁️ Contribute
+    <span class="status-badge status-planned">${STATUS_LABEL.planned}</span></h2>
+    <div class="empty-state">
+      <div class="es-ico">🛠️</div>
+      <h3>Account-scoped contribution & Azure ML</h3>
+      <p>Upload documents privately, parse & index them to <em>your</em> account only, then optionally promote them through moderation to the shared corpus.</p>
+      <p>Future production path: Azure ML + Document Intelligence for scalable ingestion, analytics, and extraction quality.</p>
+      <button class="btn btn-primary" id="contrib-upload">Go to Upload</button>
+    </div>`;
+  el('contrib-upload').onclick = () => go('upload');
+  refreshHUD();
+}
+
+// =================== GAME (Focus Raid) ===================
+let raidTimer = null;
+export function renderGame() {
+  const st = S.getState();
+  view().innerHTML = `<h2 class="section-title">⚔️ Focus Raids</h2>
+    <p class="section-sub">Pomodoro turned into a co-op boss battle. Damage is backend-owned (anti-cheat) in production.</p>
+    <div class="raid-card">
+      <div class="boss" id="boss">👹</div>
+      <h3 id="boss-name">Procrastination Demon</h3>
+      <div class="hp-bar"><div class="hp-fill" id="hp" style="width:100%"></div></div>
+      <div id="hp-text" class="muted">HP 100 / 100</div>
+      <div class="squad" id="squad"></div>
+      <div class="raid-timer" id="timer">25:00</div>
+      <div class="modal-actions" style="justify-content:center">
+        <button class="btn btn-primary" id="raid-start">Start 25-min raid</button>
+        <button class="btn btn-ghost" id="raid-leave" disabled>Leave</button>
+      </div>
+      <p class="muted" id="raid-note">Stay focused — each minute deals damage. Defeat the boss to earn StudyCoins.</p>
+    </div>
+    <h3 style="margin-top:20px">🎯 RAG Trivia Arena <span class="status-badge status-done">Done</span></h3>
+    <p class="section-sub">Quick source-grounded questions on your break.</p>
+    <button class="btn btn-gold" id="trivia">Play a trivia round</button>`;
+
+  const squad = ['🧑‍🚀', S.owns('avatar-rocket') ? '🚀' : '🧑‍🎓', '👩‍🔬'];
+  el('squad').innerHTML = squad.map((m) => `<div class="member">${m}</div>`).join('');
+
+  let hp = 100, secs = 25 * 60, running = false;
+  const hpEl = el('hp'), hpText = el('hp-text'), timerEl = el('timer');
+  const fmt = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+
+  el('raid-start').onclick = () => {
+    if (running) return;
+    running = true;
+    el('raid-start').disabled = true; el('raid-leave').disabled = false;
+    el('raid-note').textContent = '⚔️ Raid in progress — keep this tab focused!';
+    // simulate the 60s loop (System Docs raid loop) sped up for demo: 1 tick/sec
+    raidTimer = setInterval(() => {
+      secs--; timerEl.textContent = fmt(secs);
+      hp = Math.max(0, hp - 100 / (25 * 60) * 18); // demo damage rate
+      hpEl.style.width = hp + '%'; hpText.textContent = `HP ${Math.ceil(hp)} / 100`;
+      if (hp <= 0 || secs <= 0) finishRaid(hp <= 0);
+    }, 1000);
+  };
+  el('raid-leave').onclick = () => { clearInterval(raidTimer); running = false; el('raid-start').disabled = false; el('raid-leave').disabled = true; el('raid-note').textContent = 'You left the raid. No reward.'; };
+  function finishRaid(won) {
+    clearInterval(raidTimer); running = false;
+    el('raid-start').disabled = false; el('raid-leave').disabled = true;
+    if (won) {
+      el('boss').textContent = '💀'; confetti();
+      const reward = 30; S.getState().coins += reward; S.save?.();
+      el('raid-note').innerHTML = `🏆 Boss defeated! <strong>+${reward} 🪙</strong> awarded to the squad.`;
+      coinFloat(window.innerWidth / 2, 200, `+${reward} 🪙`);
+    } else {
+      el('raid-note').textContent = '⏱️ Time up — boss survived. Try again!';
+    }
+    refreshHUD();
+  }
+  el('trivia').onclick = () => startLevelFromTrivia();
+  refreshHUD();
+}
+
+async function startLevelFromTrivia() {
+  const lvl = { id: 'trivia', level_number: '★', title: 'Trivia Arena', type: 'quiz', subject_id: 'curriculum' };
+  setChatContext({ topic: 'Trivia' });
+  const content = await api.getLevelContent({ ...lvl, id: 'ph-4' });
+  // reuse the internal quiz runner
+  runQuiz(lvl, content.questions || SEED.genericQuestions('General Knowledge'));
+}
+
+// =================== SOCIAL ===================
+export function renderSocial() {
+  const friends = [
+    { name: 'QuantumQueen', a: '👑', online: true },
+    { name: 'PyMaster', a: '🐍', online: true },
+    { name: 'NewtonFan', a: '🍎', online: false },
+    { name: 'CalcKing', a: '📐', online: false },
+    { name: 'Graviton', a: '🌑', online: true },
+  ];
+  view().innerHTML = `<h2 class="section-title">👥 Social</h2>
+    <p class="section-sub">See who's online, add study buddies, and pull them into a raid.</p>
+    <div class="banner">Friends are study signals: invite online friends into a Focus Raid or compare ranks on the Leaderboard.</div>
+    <div id="friends"></div>
+    <button class="btn btn-ghost btn-block" id="add-friend" style="margin-top:10px">➕ Add friend</button>`;
+  const draw = () => el('friends').innerHTML = friends.map((f, i) => `
+    <div class="friend-row">
+      <div class="lb-avatar">${f.a}</div>
+      <div class="presence ${f.online ? 'online' : ''}"></div>
+      <div class="friend-name">${esc(f.name)}</div>
+      ${f.online ? `<button class="btn btn-primary" data-raid="${i}" style="padding:8px 12px">Invite to raid</button>` : '<span class="muted">offline</span>'}
+    </div>`).join('');
+  draw();
+  el('friends').querySelectorAll('[data-raid]').forEach((b) => b.onclick = () => { toast('🎟️ Raid invite sent to ' + friends[b.dataset.raid].name); go('game'); });
+  el('add-friend').onclick = () => { const n = prompt('Friend username:'); if (n) { friends.push({ name: n, a: '🙂', online: Math.random() > .5 }); draw(); el('friends').querySelectorAll('[data-raid]').forEach((b) => b.onclick = () => { toast('🎟️ Invite sent'); go('game'); }); } };
+  refreshHUD();
+}
+
+// =================== AVATAR LOCKER ===================
+export function renderAvatar() {
+  const st = S.getState();
+  const equippedRocket = S.owns('avatar-rocket');
+  const cosmetics = {
+    Outfits: [{ i: '🧑‍🚀', id: 'base', owned: true }, { i: '🚀', id: 'avatar-rocket', owned: equippedRocket }, { i: '🦸', id: 'hero', owned: false }, { i: '🧙', id: 'wizard', owned: false }],
+    Pets: [{ i: '🐱', id: 'cat', owned: false }, { i: '🐉', id: 'dragon', owned: false }, { i: '🦉', id: 'owl', owned: false }],
+    Themes: [{ i: '🌌', id: 'theme-space', owned: S.owns('theme-space') }, { i: '🌅', id: 'theme-dawn', owned: false }],
+    Badges: [{ i: '🥇', id: 'gold', owned: (st.threeStars||0) > 0 }, { i: '🔥', id: 'streak', owned: (st.longest_streak||0) >= 7 }],
+  };
+  view().innerHTML = `<h2 class="section-title">🧑‍🚀 Avatar Locker</h2>
+    <p class="section-sub">Preview and equip cosmetics — turn revision into a collectable progression loop.</p>
+    <div class="locker">
+      <div class="avatar-preview">
+        <div class="avatar-big" id="av-big">${equippedRocket ? '🚀' : '🧑‍🚀'}</div>
+        <h3>${esc(st.username)}</h3>
+        <p class="muted">${S.rankInfo().name}</p>
+      </div>
+      <div>
+        <div id="locker-cats"></div>
+      </div>
+    </div>`;
+  el('locker-cats').innerHTML = Object.entries(cosmetics).map(([cat, items]) => `
+    <h3>${cat}</h3>
+    <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(76px,1fr));margin-bottom:14px">
+      ${items.map((c) => `<div class="cosmetic ${c.owned ? '' : 'locked'} ${c.id==='avatar-rocket'&&equippedRocket?'equipped':''}" data-c="${c.i}" data-owned="${c.owned}" title="${c.owned ? 'Equip' : 'Locked — buy in Shop'}">${c.i}</div>`).join('')}
+    </div>`).join('');
+  el('locker-cats').querySelectorAll('.cosmetic').forEach((b) => b.onclick = () => {
+    if (b.dataset.owned === 'true') { el('av-big').textContent = b.dataset.c; toast('Equipped ' + b.dataset.c); }
+    else { toast('🔒 Buy this in the Shop first'); go('shop'); }
+  });
   refreshHUD();
 }
 
